@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IndieLift — live dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;600&display=swap">
+<style>
+:root{--bg:#0F0F0F;--panel:#1A1A1A;--acc:#DAFA9C;--mute:#8F8F8F;--fg:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:'Onest',system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:32px 24px 96px;display:flex;flex-direction:column;gap:32px}
+h1{margin:0;font-size:clamp(32px,5vw,60px);line-height:1.02;letter-spacing:-.035em;font-weight:600}
+p{margin:0;color:var(--mute);line-height:1.5}
+form{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+label{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--mute);flex:1 1 180px}
+input{background:var(--panel);border:1px solid #2a2a2a;border-radius:12px;padding:14px;color:var(--fg);font:inherit;font-size:16px}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;width:100%}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:13px 24px;min-height:48px;cursor:pointer;background:var(--panel);color:var(--fg)}
+button[aria-pressed=true],.go{background:var(--acc);color:var(--bg)}
+button:disabled{opacity:.5;cursor:default}
+#orch{background:var(--panel);border-radius:20px;padding:24px 28px;display:flex;flex-direction:column;gap:12px}
+#log{font-size:15px;color:var(--mute);display:flex;flex-direction:column;gap:4px;min-height:22px}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.card{background:var(--panel);border-radius:20px;padding:24px;display:flex;flex-direction:column;gap:12px;min-height:200px;border:1px solid transparent}
+.card.working{border-color:var(--acc)}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.head b{font-size:20px;letter-spacing:-.02em}
+.st{font-size:14px;color:var(--mute)}
+.working .st{color:var(--acc)}
+.done .st{color:var(--fg)}
+.out{font-size:15px;line-height:1.55;white-space:pre-wrap;color:#d8d8d8;margin:0;font-family:inherit}
+.working .out::after{content:"";display:inline-block;width:8px;height:1em;background:var(--acc);margin-left:2px;vertical-align:text-bottom;animation:b 1s steps(2) infinite}
+@keyframes b{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.working .out::after{animation:none}}
+</style>
+</head>
+<body>
+<main>
+  <header style="display:flex;flex-direction:column;gap:16px">
+    <h1>IndieLift live dashboard</h1>
+    <p id="mode">Describe the game and watch the agents work.</p>
+  </header>
+
+  <form id="f">
+    <label>Game<input name="game" value="Pixel Hero" required></label>
+    <label>Genre<input name="genre" value="Pixel platformer" required></label>
+    <label>Budget<input name="budget" value="$5,000" required></label>
+    <div class="tabs" id="tabs"></div>
+    <button class="go" id="run" type="submit">Start the agents</button>
+  </form>
+
+  <section id="orch" aria-live="polite">
+    <div class="head"><b>Orchestrator</b><span class="st" id="orch-st">Waiting for an order</span></div>
+    <div id="log"></div>
+  </section>
+
+  <section id="grid"></section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const LABEL = {waiting:"Waiting", working:"Working", done:"Done"};
+let platform = "Steam", es = null;
+
+function setStatus(card, status){
+  card.className = "card " + status;
+  card.querySelector(".st").textContent = LABEL[status];
+}
+
+function drawTabs(platforms){
+  $("#tabs").innerHTML = "";
+  platforms.forEach((p) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = p;
+    b.setAttribute("aria-pressed", p === platform);
+    b.onclick = () => { platform = p; drawTabs(platforms); };
+    $("#tabs").append(b);
+  });
+}
+
+fetch("/meta").then((r) => r.json()).then((m) => {
+  drawTabs(m.platforms);
+  window.AGENTS = m.agents;
+  if (m.demo) $("#mode").textContent = "Demo mode: no ANTHROPIC_API_KEY set, agents are simulated.";
+  resetGrid();
+});
+
+function resetGrid(){
+  $("#grid").innerHTML = "";
+  for (const [key, title] of Object.entries(window.AGENTS || {})){
+    const c = document.createElement("article");
+    c.id = key;
+    c.innerHTML = `<div class="head"><b>${title}</b><span class="st"></span></div><pre class="out"></pre>`;
+    setStatus(c, "waiting");
+    $("#grid").append(c);
+  }
+}
+
+$("#f").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (es) es.close();
+  resetGrid();
+  $("#log").textContent = "";
+  $("#orch-st").textContent = "Working";
+  $("#run").disabled = true;
+  const d = new FormData(e.target);
+  const qs = new URLSearchParams({game:d.get("game"), genre:d.get("genre"), budget:d.get("budget"), platform});
+  es = new EventSource("/stream?" + qs);
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.type === "end") return finish();
+    if (ev.type === "log"){
+      const l = document.createElement("div"); l.textContent = ev.text; $("#log").append(l);
+    } else if (ev.agent === "orchestrator"){
+      $("#orch-st").textContent = LABEL[ev.status];
+    } else {
+      const card = document.getElementById(ev.agent);
+      if (ev.type === "status") setStatus(card, ev.status);
+      if (ev.type === "delta") card.querySelector(".out").textContent += ev.text;
+    }
+  };
+  es.onerror = () => { $("#orch-st").textContent = "Connection lost"; finish(); };
+});
+
+function finish(){ if (es) es.close(); $("#run").disabled = false; }
+</script>
+</body>
+</html>
